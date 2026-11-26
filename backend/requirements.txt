@@ -3,8 +3,6 @@ uvicorn
 sqlalchemy
 pandas
 python-multipart
-streamlit
-plotly
 psycopg2-binary
 python-dotenv
 google-api-python-client

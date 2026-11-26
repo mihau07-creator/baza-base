@@ -23,18 +23,12 @@
     </script>
 
     <!-- React & ReactDOM -->
-    <script src="/libs/react.js"></script>
-    <script src="/libs/react-dom.js"></script>
-
-    <!-- Babel (for JSX) -->
-    <script src="/libs/babel.js"></script>
+    <script src="/libs/react.js" defer></script>
+    <script src="/libs/react-dom.js" defer></script>
 
     <!-- Recharts (Charts) -->
-    <script src="/libs/prop-types.js"></script>
-    <script src="/libs/recharts.js"></script>
-
-    <!-- Icons -->
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="/libs/prop-types.js" defer></script>
+    <script src="/libs/recharts.js" defer></script>
 
     <script>
         window.onerror = function (message, source, lineno, colno, error) {
@@ -74,8 +68,8 @@
 <body class="antialiased h-screen overflow-hidden">
     <div id="root" class="h-full w-full"></div>
 
-    <!-- Main Application Logic -->
-    <script type="text/babel" src="/app.js?v=6"></script>
+    <!-- Main Application Logic (precompiled JSX) -->
+    <script src="/app.compiled.js?v=7" defer></script>
 </body>
 
 </html>

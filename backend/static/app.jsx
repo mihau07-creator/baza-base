@@ -1,4 +1,4 @@
-const { useState, useEffect, useMemo } = React;
+const { useState, useEffect, useRef } = React;
 
 // Globalny interceptor Fetch (automatycznie dokleja hasło do zapytań)
 const originalFetch = window.fetch;
@@ -16,10 +16,6 @@ window.fetch = function() {
 const RechartsObj = window.Recharts || null;
 const { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, BarChart, Bar, ResponsiveContainer, Cell } = RechartsObj || {};
 
-// Lucide Icons wrapper since CDN exposes them differently sometimes
-// We will assume Lucide icons are safe to use as `lucide.createIcons()` or similar, 
-// but for React components we might need to rely on standard SVGs if the wrapper isn't React-ready via simple CDN.
-// Let's use simple SVG icons for reliability in this specific setup to avoid "module not found" or global scope issues.
 const IconSearch = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>;
 const IconFileText = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>;
 const IconReceipt = () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z"></path><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"></path><path d="M12 17V7"></path></svg>;
@@ -30,18 +26,16 @@ const IconList = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height
 
 // --- Components ---
 
-function FilterBar({ onFilterChange, sources, defaultRange = 'allTime' }) {
-    // Helper to get formatted date string YYYY-MM-DD
+function FilterBar({ onFilterChange, sources, defaultRange = 'allTime', showProductFilter = false }) {
     const formatDate = (date) => date.toISOString().split('T')[0];
 
-    // Helper to calculate ranges
     const getRange = (type) => {
         const end = new Date();
         const start = new Date();
 
         switch (type) {
             case 'today':
-                break; // start is today
+                break;
             case 'yesterday':
                 start.setDate(start.getDate() - 1);
                 end.setDate(end.getDate() - 1);
@@ -52,7 +46,7 @@ function FilterBar({ onFilterChange, sources, defaultRange = 'allTime' }) {
             case 'last14':
                 start.setDate(start.getDate() - 14);
                 break;
-            case 'last28': // 4 weeks
+            case 'last28':
                 start.setDate(start.getDate() - 28);
                 break;
             case 'last30':
@@ -64,27 +58,28 @@ function FilterBar({ onFilterChange, sources, defaultRange = 'allTime' }) {
             case 'lastMonth':
                 start.setMonth(start.getMonth() - 1);
                 start.setDate(1);
-                end.setDate(0); // Last day of previous month
+                end.setDate(0);
                 break;
-            case 'thisQuarter':
+            case 'thisQuarter': {
                 const quarter = Math.floor(start.getMonth() / 3);
                 start.setMonth(quarter * 3);
                 start.setDate(1);
                 break;
-            case 'lastQuarter':
+            }
+            case 'lastQuarter': {
                 const prevQuarter = Math.floor(start.getMonth() / 3) - 1;
                 if (prevQuarter < 0) {
                     start.setFullYear(start.getFullYear() - 1);
-                    start.setMonth(9); // Oct
+                    start.setMonth(9);
                 } else {
                     start.setMonth(prevQuarter * 3);
                 }
                 start.setDate(1);
-                // End of last quarter
-                end.setTime(start.getTime()); // Copy start
+                end.setTime(start.getTime());
                 end.setMonth(end.getMonth() + 3);
                 end.setDate(0);
                 break;
+            }
             case 'thisYear':
                 start.setMonth(0, 1);
                 break;
@@ -116,11 +111,6 @@ function FilterBar({ onFilterChange, sources, defaultRange = 'allTime' }) {
         };
     });
 
-    // Initialize parent with default filters on mount
-    useEffect(() => {
-        onFilterChange(filters);
-    }, []);
-
     const handleRangeChange = (e) => {
         const type = e.target.value;
         setRangeType(type);
@@ -135,12 +125,25 @@ function FilterBar({ onFilterChange, sources, defaultRange = 'allTime' }) {
 
     const handleChange = (key, value) => {
         const newFilters = { ...filters, [key]: value };
-        // If user manually changes date, switch to 'custom'
         if (key === 'dateFrom' || key === 'dateTo') {
             setRangeType('custom');
         }
         setFilters(newFilters);
         onFilterChange(newFilters);
+    };
+
+    const handleReset = () => {
+        const range = getRange('last30');
+        const resetFilters = {
+            dateFrom: range ? range.from : '',
+            dateTo: range ? range.to : '',
+            source: '',
+            client: '',
+            product: ''
+        };
+        setRangeType('last30');
+        setFilters(resetFilters);
+        onFilterChange(resetFilters);
     };
 
     return (
@@ -203,16 +206,18 @@ function FilterBar({ onFilterChange, sources, defaultRange = 'allTime' }) {
                 />
             </div>
 
-            <div className="flex items-center gap-2">
-                <span className="text-gray-400 text-sm">Produkt:</span>
-                <input
-                    type="text"
-                    placeholder="SKU/Nazwa..."
-                    className="bg-gray-800 border border-gray-600 text-white rounded px-2 py-1 text-sm focus:ring-1 focus:ring-blue-500 outline-none w-32 md:w-40"
-                    value={filters.product || ''}
-                    onChange={e => handleChange('product', e.target.value)}
-                />
-            </div>
+            {showProductFilter && (
+                <div className="flex items-center gap-2">
+                    <span className="text-gray-400 text-sm">Produkt:</span>
+                    <input
+                        type="text"
+                        placeholder="SKU/Nazwa..."
+                        className="bg-gray-800 border border-gray-600 text-white rounded px-2 py-1 text-sm focus:ring-1 focus:ring-blue-500 outline-none w-32 md:w-40"
+                        value={filters.product || ''}
+                        onChange={e => handleChange('product', e.target.value)}
+                    />
+                </div>
+            )}
 
             <div className="flex items-center gap-2">
                 <span className="text-gray-400 text-sm">Źródło:</span>
@@ -227,12 +232,7 @@ function FilterBar({ onFilterChange, sources, defaultRange = 'allTime' }) {
             </div>
 
             <button
-                onClick={() => {
-                    handleRangeChange({ target: { value: 'last30' } }); // Reset to default
-                    handleChange('client', '');
-                    handleChange('source', '');
-                    handleChange('product', '');
-                }}
+                onClick={handleReset}
                 className="text-xs text-red-400 hover:text-red-300 ml-auto px-2"
             >
                 Resetuj
@@ -261,7 +261,6 @@ function FileBadge({ type, orderId, exists, number }) {
 function OrderRow({ order }) {
     const [expanded, setExpanded] = useState(false);
 
-    // Format date nicely
     const dateObj = new Date(order.date);
     const dateStr = dateObj.toLocaleDateString('pl-PL');
     const timeStr = dateObj.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' });
@@ -363,9 +362,7 @@ function OrderRow({ order }) {
                                 <h4 className="text-blue-400 font-semibold mb-3 uppercase text-xs tracking-wider flex items-center gap-2">
                                     <IconList /> Pozycje Zamówienia
                                 </h4>
-                                {/* Scrollable list if too many items */}
                                 <div className="max-h-[200px] overflow-y-auto pr-2 custom-scrollbar">
-                                    {/* We pass the pre-loaded items if they exist (api v2), if not fetch */}
                                     {order.items && order.items.length > 0 ? (
                                         <ul className="space-y-2">
                                             {order.items.map((item, idx) => (
@@ -400,13 +397,17 @@ function OrderDetails({ orderId }) {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        fetch(`/api/order/${orderId}`)
+        const controller = new AbortController();
+        fetch(`/api/order/${orderId}`, { signal: controller.signal })
             .then(res => res.json())
             .then(data => {
                 setItems(data.items || []);
                 setLoading(false);
             })
-            .catch(err => setLoading(false));
+            .catch(err => {
+                if (err.name !== 'AbortError') setLoading(false);
+            });
+        return () => controller.abort();
     }, [orderId]);
 
     if (loading) return <div className="text-gray-500">Ładowanie produktów...</div>;
@@ -433,58 +434,85 @@ function Dashboard({ onLogout }) {
     const [total, setTotal] = useState(0);
     const [page, setPage] = useState(1);
     const [limit, setLimit] = useState(25);
-    const [loading, setLoading] = useState(false);
-    const [tab, setTab] = useState('list'); // 'list' or 'stats'
+    const [loading, setLoading] = useState(true);
+    const [tab, setTab] = useState('list');
     const [sources, setSources] = useState([]);
-    const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', source: '', client: '' });
+    const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', source: '', client: '', product: '' });
 
-    // Fetch sources on load
+    const isFirstLoadRef = useRef(true);
+    const prevTextRef = useRef({ searchTerm: '', client: '' });
+
+    // Fetch sources once on dashboard mount
     useEffect(() => {
-        fetch('/api/sources').then(r => r.json()).then(setSources).catch(console.error);
+        const controller = new AbortController();
+        fetch('/api/sources', { signal: controller.signal })
+            .then(r => r.json())
+            .then(setSources)
+            .catch(err => {
+                if (err.name !== 'AbortError') console.error(err);
+            });
+        return () => controller.abort();
     }, []);
 
-    // Debounce search
+    // Fetch orders immediately on initial load / pagination / select / date; debounce only text inputs
     useEffect(() => {
-        const timer = setTimeout(() => {
-            fetchOrders();
-        }, 500);
-        return () => clearTimeout(timer);
-    }, [searchTerm, page, limit, filters]);
+        const controller = new AbortController();
+        const textChanged =
+            prevTextRef.current.searchTerm !== searchTerm ||
+            prevTextRef.current.client !== filters.client;
+        prevTextRef.current = { searchTerm, client: filters.client };
 
-    const fetchOrders = () => {
-        setLoading(true);
-        const params = new URLSearchParams({
-            page,
-            limit,
-            q: searchTerm,
-            date_from: filters.dateFrom,
-            date_to: filters.dateTo,
-            source: filters.source,
-            client: filters.client
-        });
+        const delay = isFirstLoadRef.current || !textChanged ? 0 : 300;
+        isFirstLoadRef.current = false;
 
-        // Clean empty params
-        for (const [key, value] of params.entries()) {
-            if (!value || value === 'undefined') params.delete(key);
+        const runFetch = () => {
+            setLoading(true);
+            const params = new URLSearchParams({
+                page,
+                limit,
+                q: searchTerm,
+                date_from: filters.dateFrom,
+                date_to: filters.dateTo,
+                source: filters.source,
+                client: filters.client
+            });
+
+            for (const [key, value] of [...params.entries()]) {
+                if (!value || value === 'undefined') params.delete(key);
+            }
+
+            fetch(`/api/search?${params.toString()}`, { signal: controller.signal })
+                .then(res => res.json())
+                .then(data => {
+                    setOrders(data.data || []);
+                    setTotal(data.total || 0);
+                    setLoading(false);
+                })
+                .catch(err => {
+                    if (err.name !== 'AbortError') {
+                        console.error(err);
+                        setLoading(false);
+                    }
+                });
+        };
+
+        if (delay === 0) {
+            runFetch();
+            return () => controller.abort();
         }
 
-        fetch(`/api/search?${params.toString()}`)
-            .then(res => res.json())
-            .then(data => {
-                setOrders(data.data);
-                setTotal(data.total);
-                setLoading(false);
-            })
-            .catch(err => {
-                console.error(err);
-                setLoading(false);
-            });
-    };
+        const timer = setTimeout(runFetch, delay);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [searchTerm, page, limit, filters]);
+
+    const maxPages = Math.max(1, Math.ceil(total / limit));
 
     return (
         <div className="max-w-7xl mx-auto p-6 h-screen flex flex-col">
             <header className="flex items-center gap-6 mb-8 bg-gray-900/40 p-4 rounded-2xl border border-gray-800/50 backdrop-blur-sm">
-                {/* Logo with CSS trick: Invert content (black->white, white->black) then Screen blend (black becomes transparent) */}
                 <div className="relative group">
                     <div className="absolute inset-0 bg-blue-500/20 blur-xl rounded-full opacity-0 group-hover:opacity-100 transition-opacity"></div>
                     <img
@@ -501,7 +529,7 @@ function Dashboard({ onLogout }) {
                     </h1>
                     <p className="text-gray-500 mt-1 flex items-center gap-2">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                        Lokalna baza zamówień
+                        Baza zamówień
                     </p>
                 </div>
 
@@ -519,7 +547,7 @@ function Dashboard({ onLogout }) {
                         <IconBarChart /> Statystyki
                     </button>
                 </div>
-                
+
                 <button onClick={onLogout} className="ml-4 text-xs text-red-400 hover:text-red-300 px-3 py-1.5 border border-red-900/30 rounded-lg hover:bg-red-900/20 transition-colors">
                     Wyloguj
                 </button>
@@ -567,7 +595,7 @@ function Dashboard({ onLogout }) {
                             <tbody>
                                 {loading ? (
                                     <tr>
-                                        <td colSpan="6" className="p-12 text-center text-gray-500">
+                                        <td colSpan="7" className="p-12 text-center text-gray-500">
                                             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500 mx-auto mb-4"></div>
                                             Szukam danych...
                                         </td>
@@ -576,7 +604,7 @@ function Dashboard({ onLogout }) {
                                     <OrderRow key={order.id} order={order} />
                                 ))}
                                 {!loading && orders.length === 0 && (
-                                    <tr><td colSpan="6" className="p-12 text-center text-gray-500">Brak wyników</td></tr>
+                                    <tr><td colSpan="7" className="p-12 text-center text-gray-500">Brak wyników</td></tr>
                                 )}
                             </tbody>
                         </table>
@@ -584,8 +612,6 @@ function Dashboard({ onLogout }) {
 
                     {/* Pagination */}
                     <div className="p-4 border-t border-gray-800 bg-gray-900/80 flex flex-wrap justify-between items-center gap-4">
-
-                        {/* Rows per page */}
                         <div className="flex items-center gap-2 text-sm text-gray-400">
                             <span>Wierszy na stronę:</span>
                             <select
@@ -597,7 +623,6 @@ function Dashboard({ onLogout }) {
                             </select>
                         </div>
 
-                        {/* Page Navigation */}
                         <div className="flex items-center gap-4">
                             <button
                                 disabled={page <= 1}
@@ -612,13 +637,12 @@ function Dashboard({ onLogout }) {
                                 <input
                                     type="number"
                                     min="1"
-                                    max={Math.ceil(total / limit)}
+                                    max={maxPages}
                                     value={page}
                                     onChange={e => {
                                         let val = parseInt(e.target.value);
                                         if (isNaN(val)) val = 1;
                                         if (val < 1) val = 1;
-                                        const maxPages = Math.ceil(total / limit);
                                         if (val > maxPages) val = maxPages;
                                         setPage(val);
                                     }}
@@ -628,7 +652,7 @@ function Dashboard({ onLogout }) {
                             </div>
 
                             <button
-                                disabled={page >= Math.ceil(total / limit)}
+                                disabled={page >= maxPages}
                                 onClick={() => setPage(p => p + 1)}
                                 className="px-4 py-2 rounded bg-gray-800 text-gray-300 hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm"
                             >
@@ -648,54 +672,118 @@ function StatsView({ sources }) {
     const [salesData, setSalesData] = useState([]);
     const [productData, setProductData] = useState([]);
     const [summary, setSummary] = useState(null);
-    const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', source: '', client: '' });
-    const [sortBy, setSortBy] = useState('qty'); // 'qty' or 'value'
+    const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', source: '', client: '', product: '' });
+    const [debouncedFilters, setDebouncedFilters] = useState(filters);
+    const [sortBy, setSortBy] = useState('qty');
+    const [loadingStats, setLoadingStats] = useState(true);
 
+    const isFirstStatsRef = useRef(true);
+    const prevStatsTextRef = useRef({ client: '', product: '' });
+
+    // Debounce text inputs (client, product) by 300ms; apply date/source/initial immediately
     useEffect(() => {
-        const params = new URLSearchParams({
-            date_from: filters.dateFrom,
-            date_to: filters.dateTo,
-            source: filters.source,
-            client: filters.client,
-            product: filters.product || ''
-        });
-        for (const [key, value] of params.entries()) if (!value) params.delete(key);
+        const textChanged =
+            prevStatsTextRef.current.client !== filters.client ||
+            prevStatsTextRef.current.product !== filters.product;
+        prevStatsTextRef.current = { client: filters.client, product: filters.product };
 
-        // Sales
-        fetch(`/api/stats/sales?${params.toString()}`)
-            .then(res => res.json())
-            .then(data => {
-                setSalesData(data.map(d => ({
+        if (isFirstStatsRef.current || !textChanged) {
+            isFirstStatsRef.current = false;
+            setDebouncedFilters(filters);
+            return;
+        }
+
+        const timer = setTimeout(() => {
+            setDebouncedFilters(filters);
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [filters]);
+
+    // Fetch sales & summary when debouncedFilters change
+    useEffect(() => {
+        const controller = new AbortController();
+        setLoadingStats(true);
+
+        const params = new URLSearchParams({
+            date_from: debouncedFilters.dateFrom,
+            date_to: debouncedFilters.dateTo,
+            source: debouncedFilters.source,
+            client: debouncedFilters.client,
+            product: debouncedFilters.product || ''
+        });
+        for (const [key, value] of [...params.entries()]) {
+            if (!value) params.delete(key);
+        }
+
+        const qs = params.toString();
+
+        Promise.all([
+            fetch(`/api/stats/sales?${qs}`, { signal: controller.signal }).then(res => res.json()),
+            fetch(`/api/stats/summary?${qs}`, { signal: controller.signal }).then(res => res.json()),
+        ])
+            .then(([sales, summaryRes]) => {
+                setSalesData((sales || []).map(d => ({
                     name: d.month,
                     Sprzedaż: d.total_sales,
                     Ilość: d.quantity
                 })));
+                setSummary(summaryRes);
+                setLoadingStats(false);
+            })
+            .catch(err => {
+                if (err.name !== 'AbortError') {
+                    console.error(err);
+                    setLoadingStats(false);
+                }
             });
 
-        // Summary
-        fetch(`/api/stats/summary?${params.toString()}`)
+        return () => controller.abort();
+    }, [debouncedFilters]);
+
+    // Fetch top products when debouncedFilters or sortBy change
+    useEffect(() => {
+        const controller = new AbortController();
+        const params = new URLSearchParams({
+            date_from: debouncedFilters.dateFrom,
+            date_to: debouncedFilters.dateTo,
+            source: debouncedFilters.source,
+            client: debouncedFilters.client,
+            product: debouncedFilters.product || '',
+            sort_by: sortBy
+        });
+        for (const [key, value] of [...params.entries()]) {
+            if (!value) params.delete(key);
+        }
+
+        fetch(`/api/stats/products?${params.toString()}`, { signal: controller.signal })
             .then(res => res.json())
-            .then(data => setSummary(data));
+            .then(data => setProductData(data || []))
+            .catch(err => {
+                if (err.name !== 'AbortError') console.error(err);
+            });
 
-        // Products
-        params.append('sort_by', sortBy);
-        fetch(`/api/stats/products?${params.toString()}`)
-            .then(res => res.json())
-            .then(data => setProductData(data));
+        return () => controller.abort();
+    }, [debouncedFilters, sortBy]);
 
-    }, [filters, sortBy]);
-
-    if (!RechartsObj) return null; // Error handled in parent or fallback
+    if (!RechartsObj) return null;
 
     return (
         <div className="flex-1 overflow-auto flex flex-col gap-6 animate-in fade-in duration-300">
 
             {/* Stats Toolbar */}
             <div className="bg-gray-900/50 border border-gray-800 rounded-xl p-4">
-                <h3 className="text-lg font-semibold text-gray-200 mb-4 flex items-center gap-2">
-                    <IconBarChart /> Filtrowanie Statystyk
-                </h3>
-                <FilterBar sources={sources} onFilterChange={setFilters} />
+                <div className="flex items-center justify-between mb-4">
+                    <h3 className="text-lg font-semibold text-gray-200 flex items-center gap-2">
+                        <IconBarChart /> Filtrowanie Statystyk
+                    </h3>
+                    {loadingStats && (
+                        <span className="text-xs text-blue-400 flex items-center gap-2">
+                            <span className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-blue-400"></span>
+                            Odświeżanie...
+                        </span>
+                    )}
+                </div>
+                <FilterBar sources={sources} onFilterChange={setFilters} showProductFilter={true} />
             </div>
 
             {/* Summary Cards */}
@@ -797,7 +885,7 @@ function App() {
 
     useEffect(() => {
         if (token) {
-            fetch('/api/sources')
+            fetch('/api/auth/check')
                 .then(res => {
                     if (res.ok) setLoggedIn(true);
                     else {
@@ -816,7 +904,7 @@ function App() {
         const pwd = e.target.password.value;
         localStorage.setItem('app_password', pwd);
         setToken(pwd);
-        setLoading(true); // Trigger effect to verify
+        setLoading(true);
     };
 
     if (loading) return <div className="h-screen w-screen flex items-center justify-center bg-gray-900"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div></div>;
@@ -827,17 +915,17 @@ function App() {
                 <form onSubmit={handleLogin} className="bg-gray-800 p-8 rounded-xl shadow-2xl border border-gray-700 w-full max-w-sm flex flex-col items-center">
                     <img src="/logo.png" alt="Logo" className="h-16 mb-6" style={{ filter: 'invert(1)', mixBlendMode: 'screen' }} />
                     <h2 className="text-xl text-white font-bold mb-6">Logowanie do Archiwum</h2>
-                    <input 
-                        type="password" 
-                        name="password" 
-                        placeholder="Hasło dostępowe" 
-                        className="w-full bg-gray-900 border border-gray-700 text-white px-4 py-2.5 rounded-lg mb-4 focus:ring-2 focus:ring-blue-500 outline-none transition-all" 
-                        required 
+                    <input
+                        type="password"
+                        name="password"
+                        placeholder="Hasło dostępowe"
+                        className="w-full bg-gray-900 border border-gray-700 text-white px-4 py-2.5 rounded-lg mb-4 focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                        required
                     />
                     <button type="submit" className="w-full bg-blue-600 hover:bg-blue-500 text-white font-medium py-2.5 rounded-lg transition-colors">Uzyskaj Dostęp</button>
                 </form>
                 <div className="mt-8 text-xs text-gray-600 text-center">
-                    Archiwum Sprzedaży jest chronione hasłem.<br/>System weryfikuje logowanie za pomocą kryptograficznego tokenu HTTPBearer.
+                    Archiwum Sprzedaży jest chronione hasłem.<br />System weryfikuje logowanie za pomocą kryptograficznego tokenu HTTPBearer.
                 </div>
             </div>
         );

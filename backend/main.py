@@ -1,17 +1,44 @@
+from contextlib import asynccontextmanager
+import logging
 import os
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from .database import engine, Base
+from fastapi.middleware.gzip import GZipMiddleware
+from .database import engine, ensure_indexes
 from . import models, api
 
-# Safe database tables initialization
-try:
-    models.Base.metadata.create_all(bind=engine)
-except Exception as e:
-    print(f"[MAIN WARNING] Blad podczas Base.metadata.create_all: {e}")
+logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Sales Archive")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        models.Base.metadata.create_all(bind=engine)
+        ensure_indexes(engine)
+    except Exception as exc:
+        logger.warning("[MAIN WARNING] Blad podczas inicjalizacji bazy/indeksow: %s", exc)
+    yield
+
+
+app = FastAPI(title="Sales Archive", lifespan=lifespan)
+
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+@app.middleware("http")
+async def add_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.method == "GET" and response.status_code == 200:
+        path = request.url.path
+        if path.startswith("/libs/") or path == "/logo.png":
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif path == "/app.compiled.js":
+            response.headers.setdefault("Cache-Control", "public, max-age=86400")
+        elif path in ("/", "/index.html"):
+            response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
 
 app.include_router(api.router)
 
@@ -24,9 +51,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok"}
+
 
 # Absolute path for static files (Frontend)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
