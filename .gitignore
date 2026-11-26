@@ -5,3 +5,8 @@ __pycache__/
 backend/google_credentials.json
 desktop.ini
 *.bak
+BaseLinker Backup/
+*.exe
+import_log.txt
+temp_import_*
+node_modules/

@@ -90,6 +90,82 @@ def ensure_indexes(bind_engine):
             logger.warning("Nie udało się utworzyć indeksu (%s): %s", stmt, exc)
 
 
+def ensure_fts(bind_engine) -> bool:
+    """Tworzy i synchronizuje wirtualną tabelę SQLite FTS5 (trigram) dla szybkiego wyszukiwania."""
+    if bind_engine.dialect.name != "sqlite":
+        return False
+
+    ddl_statements = (
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS orders_fts USING fts5(
+            order_id, client_name, email, phone, nip, address,
+            tokenize='trigram'
+        )
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS orders_fts_ai AFTER INSERT ON orders BEGIN
+            INSERT INTO orders_fts(order_id, client_name, email, phone, nip, address)
+            VALUES (
+                new.id,
+                coalesce(new.client_name, ''),
+                coalesce(new.email, ''),
+                coalesce(new.phone, ''),
+                coalesce(new.nip, ''),
+                coalesce(new.address, '')
+            );
+        END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS orders_fts_ad AFTER DELETE ON orders BEGIN
+            DELETE FROM orders_fts WHERE order_id = old.id;
+        END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS orders_fts_au AFTER UPDATE ON orders BEGIN
+            DELETE FROM orders_fts WHERE order_id = old.id;
+            INSERT INTO orders_fts(order_id, client_name, email, phone, nip, address)
+            VALUES (
+                new.id,
+                coalesce(new.client_name, ''),
+                coalesce(new.email, ''),
+                coalesce(new.phone, ''),
+                coalesce(new.nip, ''),
+                coalesce(new.address, '')
+            );
+        END
+        """,
+    )
+
+    try:
+        with bind_engine.begin() as conn:
+            for stmt in ddl_statements:
+                conn.execute(text(stmt))
+
+            orders_count = conn.execute(text("SELECT count(*) FROM orders")).scalar() or 0
+            fts_count = conn.execute(text("SELECT count(*) FROM orders_fts")).scalar() or 0
+            if orders_count != fts_count:
+                conn.execute(text("DELETE FROM orders_fts"))
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO orders_fts(order_id, client_name, email, phone, nip, address)
+                        SELECT
+                            id,
+                            coalesce(client_name, ''),
+                            coalesce(email, ''),
+                            coalesce(phone, ''),
+                            coalesce(nip, ''),
+                            coalesce(address, '')
+                        FROM orders
+                        """
+                    )
+                )
+        return True
+    except Exception as exc:
+        logger.warning("Nie udało się zainicjalizować SQLite FTS5: %s", exc)
+        return False
+
+
 def get_db():
     db = SessionLocal()
     try:

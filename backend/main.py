@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from .database import engine, ensure_indexes
+from .database import engine, ensure_indexes, ensure_fts
 from . import models, api
 
 logger = logging.getLogger(__name__)
@@ -16,6 +16,7 @@ async def lifespan(app: FastAPI):
     try:
         models.Base.metadata.create_all(bind=engine)
         ensure_indexes(engine)
+        ensure_fts(engine)
     except Exception as exc:
         logger.warning("[MAIN WARNING] Blad podczas inicjalizacji bazy/indeksow: %s", exc)
     yield
@@ -33,7 +34,7 @@ async def add_cache_headers(request: Request, call_next):
         path = request.url.path
         if path.startswith("/libs/") or path == "/logo.png":
             response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-        elif path == "/app.compiled.js":
+        elif path in ("/app.compiled.js", "/styles.css"):
             response.headers.setdefault("Cache-Control", "public, max-age=86400")
         elif path in ("/", "/index.html"):
             response.headers.setdefault("Cache-Control", "no-cache")
@@ -42,13 +43,14 @@ async def add_cache_headers(request: Request, call_next):
 
 app.include_router(api.router)
 
-# Enable CORS for development
+allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "http://localhost:8001,http://127.0.0.1:8001")
+allowed_origins = [o.strip() for o in allowed_origins_raw.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 

@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import func, desc, case
+from sqlalchemy import func, desc, case, literal_column, table, text
 from typing import Optional
 from datetime import datetime
 from fastapi.responses import StreamingResponse
+import hmac
 import os
 import io
 import json
@@ -118,16 +119,103 @@ def _date_bucket_expr(db: Session, group_by_day: bool):
     return func.strftime(fmt, models.Order.date)
 
 
+_drive_cache_lock = threading.Lock()
+_drive_cache_store = {}
+_DRIVE_CACHE_MAX_ENTRIES = 512
+_DRIVE_CACHE_TTL_SECONDS = 3600
+
+
+def _drive_cache_get(key):
+    now = time.monotonic()
+    with _drive_cache_lock:
+        entry = _drive_cache_store.get(key)
+        if entry is None:
+            return None
+        ts, value = entry
+        if now - ts > _DRIVE_CACHE_TTL_SECONDS:
+            _drive_cache_store.pop(key, None)
+            return None
+        return value
+
+
+def _drive_cache_set(key, value):
+    now = time.monotonic()
+    with _drive_cache_lock:
+        if len(_drive_cache_store) >= _DRIVE_CACHE_MAX_ENTRIES and key not in _drive_cache_store:
+            oldest_key = min(_drive_cache_store, key=lambda k: _drive_cache_store[k][0])
+            _drive_cache_store.pop(oldest_key, None)
+        _drive_cache_store[key] = (now, value)
+
+
+def _escape_drive_q(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+_fts_ready_engines = set()
+
+
+def _is_fts_available(db: Session) -> bool:
+    bind = db.get_bind()
+    if bind.dialect.name != "sqlite":
+        return False
+    bind_key = id(bind)
+    if bind_key in _fts_ready_engines:
+        return True
+    row = db.execute(text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='orders_fts'")).first()
+    if row:
+        _fts_ready_engines.add(bind_key)
+        return True
+    return False
+
+
 router = APIRouter(prefix="/api")
 
 security = HTTPBearer()
+optional_security = HTTPBearer(auto_error=False)
 PASSWORD = os.getenv("APP_PASSWORD", "archiwum2025")
 
+_auth_lock = threading.Lock()
+_auth_failures = {}
+_AUTH_MAX_FAILS = 10
+_AUTH_WINDOW_SECONDS = 300
 
-def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    if credentials.credentials != PASSWORD:
+
+def _get_client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _check_password(request: Request, candidate: Optional[str]) -> str:
+    ip = _get_client_ip(request)
+    now = time.monotonic()
+    cutoff = now - _AUTH_WINDOW_SECONDS
+
+    with _auth_lock:
+        recent = [ts for ts in _auth_failures.get(ip, []) if ts > cutoff]
+        if recent:
+            _auth_failures[ip] = recent
+        else:
+            _auth_failures.pop(ip, None)
+
+        if len(recent) >= _AUTH_MAX_FAILS:
+            raise HTTPException(
+                status_code=429,
+                detail="Zbyt wiele nieudanych prób logowania. Spróbuj ponownie za kilka minut.",
+            )
+
+    if not candidate or not hmac.compare_digest(candidate, PASSWORD):
+        with _auth_lock:
+            recent = [ts for ts in _auth_failures.get(ip, []) if ts > cutoff]
+            recent.append(now)
+            _auth_failures[ip] = recent
         raise HTTPException(status_code=401, detail="Nieprawidlowe haslo")
-    return credentials.credentials
+
+    with _auth_lock:
+        _auth_failures.pop(ip, None)
+    return candidate
+
+
+def verify_token(request: Request, credentials: HTTPAuthorizationCredentials = Depends(security)):
+    return _check_password(request, credentials.credentials)
 
 
 @router.get("/auth/check", dependencies=[Depends(verify_token)])
@@ -142,6 +230,7 @@ def search_orders(
     email: Optional[str] = None,
     phone: Optional[str] = None,
     client: Optional[str] = None,
+    product: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     source: Optional[str] = None,
@@ -152,18 +241,38 @@ def search_orders(
     d_from_obj, d_to_obj = _parse_date_range(date_from, date_to)
     query = _apply_order_filters(db.query(models.Order), d_from_obj, d_to_obj, source, client)
 
-    if q:
-        search_terms = q.strip().split()
-        for term in search_terms:
-            t_search = f"%{term}%"
-            query = query.filter(
-                (models.Order.id.ilike(t_search)) |
-                (models.Order.client_name.ilike(t_search)) |
-                (models.Order.email.ilike(t_search)) |
-                (models.Order.phone.ilike(t_search)) |
-                (models.Order.nip.ilike(t_search)) |
-                (models.Order.address.ilike(t_search))
+    if product:
+        search_product = f"%{product}%"
+        query = query.filter(
+            models.Order.items.any(
+                (models.Item.name.ilike(search_product)) |
+                (models.Item.sku.ilike(search_product))
             )
+        )
+
+    if q:
+        use_fts = _is_fts_available(db)
+        search_terms = q.strip().split()
+        for idx, term in enumerate(search_terms):
+            if use_fts and len(term) >= 3:
+                safe_term = term.replace('"', '""')
+                param_name = f"fts_term_{idx}"
+                fts_subq = (
+                    db.query(literal_column("order_id"))
+                    .select_from(table("orders_fts"))
+                    .filter(text(f"orders_fts MATCH :{param_name}").params(**{param_name: f'"{safe_term}"'}))
+                )
+                query = query.filter(models.Order.id.in_(fts_subq))
+            else:
+                t_search = f"%{term}%"
+                query = query.filter(
+                    (models.Order.id.ilike(t_search)) |
+                    (models.Order.client_name.ilike(t_search)) |
+                    (models.Order.email.ilike(t_search)) |
+                    (models.Order.phone.ilike(t_search)) |
+                    (models.Order.nip.ilike(t_search)) |
+                    (models.Order.address.ilike(t_search))
+                )
 
     if nip:
         query = query.filter(models.Order.nip.ilike(f"%{nip}%"))
@@ -172,7 +281,7 @@ def search_orders(
     if phone:
         query = query.filter(models.Order.phone.ilike(f"%{phone}%"))
 
-    has_filters = any([q, nip, email, phone, client, d_from_obj, d_to_obj, source])
+    has_filters = any([q, nip, email, phone, client, product, d_from_obj, d_to_obj, source])
     if not has_filters:
         cached_total = _cache_get("search_total_all", 60)
         if cached_total is not None:
@@ -444,9 +553,16 @@ def get_sources(db: Session = Depends(get_db)):
 
 
 @router.get("/files/{order_id}/{file_type}")
-def get_file(order_id: str, file_type: str, token: str = Query(...), db: Session = Depends(get_db)):
-    if token != PASSWORD:
-        raise HTTPException(status_code=401, detail="Nieprawidlowe haslo")
+def get_file(
+    order_id: str,
+    file_type: str,
+    request: Request,
+    token: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_security),
+    db: Session = Depends(get_db),
+):
+    resolved_token = credentials.credentials if credentials else token
+    _check_password(request, resolved_token)
 
     order = db.query(models.Order).filter(models.Order.id == order_id).first()
     if not order:
@@ -460,27 +576,38 @@ def get_file(order_id: str, file_type: str, token: str = Query(...), db: Session
     if not drive_service:
         raise HTTPException(status_code=500, detail="Brak polaczenia z Dyskiem Google")
 
-    clean_num_1 = doc_num.replace('/', '_').replace('\\', '_')
-    clean_num_2 = doc_num.replace('/', '-')
+    cache_key = (order_id, file_type)
+    cached_file = _drive_cache_get(cache_key)
+    if cached_file:
+        file_id, file_name = cached_file
+    else:
+        clean_num_1 = doc_num.replace('/', '_').replace('\\', '_')
+        clean_num_2 = doc_num.replace('/', '-')
 
-    query = f"mimeType='application/pdf' and (name contains '{doc_num}' or name contains '{clean_num_1}' or name contains '{clean_num_2}')"
-    results = drive_service.files().list(q=query, pageSize=1, fields="files(id, name)").execute()
-    items = results.get('files', [])
+        q_doc = _escape_drive_q(doc_num)
+        q_c1 = _escape_drive_q(clean_num_1)
+        q_c2 = _escape_drive_q(clean_num_2)
+        q_ord = _escape_drive_q(order_id)
 
-    if not items:
-        query_fallback = f"mimeType='application/pdf' and name contains '{order_id}'"
-        results = drive_service.files().list(q=query_fallback, pageSize=1, fields="files(id, name)").execute()
+        query = f"mimeType='application/pdf' and (name contains '{q_doc}' or name contains '{q_c1}' or name contains '{q_c2}')"
+        results = drive_service.files().list(q=query, pageSize=1, fields="files(id, name)").execute()
         items = results.get('files', [])
 
-    if not items:
-        raise HTTPException(status_code=404, detail="Plik nie zostal odnaleziony na Dysku Google")
+        if not items:
+            query_fallback = f"mimeType='application/pdf' and name contains '{q_ord}'"
+            results = drive_service.files().list(q=query_fallback, pageSize=1, fields="files(id, name)").execute()
+            items = results.get('files', [])
 
-    file_id = items[0]['id']
-    file_name = items[0]['name']
+        if not items:
+            raise HTTPException(status_code=404, detail="Plik nie zostal odnaleziony na Dysku Google")
 
-    request = drive_service.files().get_media(fileId=file_id)
+        file_id = items[0]['id']
+        file_name = items[0]['name']
+        _drive_cache_set(cache_key, (file_id, file_name))
+
+    drive_request = drive_service.files().get_media(fileId=file_id)
     fh = io.BytesIO()
-    downloader = MediaIoBaseDownload(fh, request)
+    downloader = MediaIoBaseDownload(fh, drive_request)
     done = False
     while done is False:
         status, done = downloader.next_chunk()

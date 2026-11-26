@@ -6,70 +6,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Archiwum Sprzedaży</title>
 
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            darkMode: 'class',
-            theme: {
-                extend: {
-                    colors: {
-                        primary: '#3b82f6',
-                        secondary: '#64748b',
-                    }
-                }
-            }
-        }
-    </script>
+    <!-- Precompiled Tailwind CSS -->
+    <link rel="stylesheet" href="/styles.css?v=1">
 
     <!-- React & ReactDOM -->
     <script src="/libs/react.js" defer></script>
     <script src="/libs/react-dom.js" defer></script>
-
-    <!-- Recharts (Charts) -->
-    <script src="/libs/prop-types.js" defer></script>
-    <script src="/libs/recharts.js" defer></script>
 
     <script>
         window.onerror = function (message, source, lineno, colno, error) {
             document.body.innerHTML = '<div style="color:red; padding:20px; background:#330000;"><h1>Application Error</h1><p>' + message + '</p><p>' + source + ':' + lineno + '</p></div>';
         };
     </script>
-
-    <style>
-        /* Custom Scrollbar for better aesthetics */
-        ::-webkit-scrollbar {
-            width: 8px;
-            height: 8px;
-        }
-
-        ::-webkit-scrollbar-track {
-            background: #1e293b;
-        }
-
-        ::-webkit-scrollbar-thumb {
-            background: #475569;
-            border-radius: 4px;
-        }
-
-        ::-webkit-scrollbar-thumb:hover {
-            background: #64748b;
-        }
-
-        body {
-            background-color: #0f172a;
-            /* Slate 900 */
-            color: #e2e8f0;
-            /* Slate 200 */
-        }
-    </style>
 </head>
 
 <body class="antialiased h-screen overflow-hidden">
     <div id="root" class="h-full w-full"></div>
 
     <!-- Main Application Logic (precompiled JSX) -->
-    <script src="/app.compiled.js?v=7" defer></script>
+    <script src="/app.compiled.js?v=8" defer></script>
 </body>
 
 </html>

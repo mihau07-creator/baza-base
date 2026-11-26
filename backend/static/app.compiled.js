@@ -16,21 +16,24 @@ window.fetch = function () {
   return originalFetch.apply(this, [resource, config]);
 };
 
-// Safe access to Recharts to prevent app crash if CDN fails
-const RechartsObj = window.Recharts || null;
-const {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  BarChart,
-  Bar,
-  ResponsiveContainer,
-  Cell
-} = RechartsObj || {};
+// Leniwe ładowanie Recharts dopiero po otwarciu zakładki Statystyki
+let rechartsPromise = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`Nie udało się załadować ${src}`));
+    document.head.appendChild(s);
+  });
+}
+function loadRecharts() {
+  if (window.Recharts) return Promise.resolve(window.Recharts);
+  if (!rechartsPromise) {
+    rechartsPromise = loadScript('/libs/prop-types.js').then(() => loadScript('/libs/recharts.js')).then(() => window.Recharts);
+  }
+  return rechartsPromise;
+}
 const IconSearch = () => /*#__PURE__*/React.createElement("svg", {
   xmlns: "http://www.w3.org/2000/svg",
   width: "20",
@@ -433,21 +436,53 @@ function FileBadge({
   exists,
   number
 }) {
+  const [opening, setOpening] = useState(false);
   if (!exists) return /*#__PURE__*/React.createElement("span", {
     className: "text-gray-600 text-xs px-2 py-1 flex items-center gap-1 opacity-50 cursor-not-allowed"
   }, /*#__PURE__*/React.createElement("span", {
     className: "w-2 h-2 rounded-full bg-gray-600"
   }), "Brak");
-  const token = localStorage.getItem('app_password');
-  const url = `/api/files/${orderId}/${type}?token=${token}`;
   const color = type === 'invoice' ? 'bg-blue-500/20 text-blue-300 border-blue-500/30 hover:bg-blue-500/30' : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/30';
   const Icon = type === 'invoice' ? IconFileText : IconReceipt;
   const label = type === 'invoice' ? 'FV' : 'PAR';
-  return /*#__PURE__*/React.createElement("a", {
-    href: url,
-    target: "_blank",
-    className: `flex items-center gap-2 px-2 py-1 rounded border transition-colors ${color} text-xs font-medium`
-  }, /*#__PURE__*/React.createElement(Icon, null), label, " ", number || '');
+  const handleOpen = async e => {
+    e.stopPropagation();
+    if (opening) return;
+    setOpening(true);
+    const win = window.open('about:blank', '_blank');
+    try {
+      const res = await fetch(`/api/files/${orderId}/${type}`);
+      if (!res.ok) {
+        let detail = 'Nie udało się pobrać pliku PDF';
+        try {
+          const errJson = await res.json();
+          if (errJson.detail) detail = errJson.detail;
+        } catch (_) {}
+        if (win) win.close();
+        alert(detail);
+        return;
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      if (win) {
+        win.location.href = blobUrl;
+      } else {
+        window.open(blobUrl, '_blank');
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      if (win) win.close();
+      alert('Błąd połączenia podczas pobierania pliku PDF');
+    } finally {
+      setOpening(false);
+    }
+  };
+  return /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    onClick: handleOpen,
+    disabled: opening,
+    className: `flex items-center gap-2 px-2 py-1 rounded border transition-colors ${color} text-xs font-medium disabled:opacity-60`
+  }, /*#__PURE__*/React.createElement(Icon, null), opening ? 'Ładowanie...' : `${label} ${number || ''}`.trim());
 }
 function OrderRow({
   order
@@ -646,7 +681,8 @@ function Dashboard({
   const isFirstLoadRef = useRef(true);
   const prevTextRef = useRef({
     searchTerm: '',
-    client: ''
+    client: '',
+    product: ''
   });
 
   // Fetch sources once on dashboard mount
@@ -663,10 +699,11 @@ function Dashboard({
   // Fetch orders immediately on initial load / pagination / select / date; debounce only text inputs
   useEffect(() => {
     const controller = new AbortController();
-    const textChanged = prevTextRef.current.searchTerm !== searchTerm || prevTextRef.current.client !== filters.client;
+    const textChanged = prevTextRef.current.searchTerm !== searchTerm || prevTextRef.current.client !== filters.client || prevTextRef.current.product !== (filters.product || '');
     prevTextRef.current = {
       searchTerm,
-      client: filters.client
+      client: filters.client,
+      product: filters.product || ''
     };
     const delay = isFirstLoadRef.current || !textChanged ? 0 : 300;
     isFirstLoadRef.current = false;
@@ -679,7 +716,8 @@ function Dashboard({
         date_from: filters.dateFrom,
         date_to: filters.dateTo,
         source: filters.source,
-        client: filters.client
+        client: filters.client,
+        product: filters.product || ''
       });
       for (const [key, value] of [...params.entries()]) {
         if (!value || value === 'undefined') params.delete(key);
@@ -752,7 +790,8 @@ function Dashboard({
     onFilterChange: f => {
       setFilters(f);
       setPage(1);
-    }
+    },
+    showProductFilter: true
   }), /*#__PURE__*/React.createElement("div", {
     className: "flex gap-4 items-center"
   }, /*#__PURE__*/React.createElement("div", {
@@ -864,11 +903,17 @@ function StatsView({
   const [debouncedFilters, setDebouncedFilters] = useState(filters);
   const [sortBy, setSortBy] = useState('qty');
   const [loadingStats, setLoadingStats] = useState(true);
+  const [rechartsLib, setRechartsLib] = useState(() => window.Recharts || null);
   const isFirstStatsRef = useRef(true);
   const prevStatsTextRef = useRef({
     client: '',
     product: ''
   });
+  useEffect(() => {
+    if (!rechartsLib) {
+      loadRecharts().then(lib => setRechartsLib(lib)).catch(console.error);
+    }
+  }, []);
 
   // Debounce text inputs (client, product) by 300ms; apply date/source/initial immediately
   useEffect(() => {
@@ -945,7 +990,6 @@ function StatsView({
     });
     return () => controller.abort();
   }, [debouncedFilters, sortBy]);
-  if (!RechartsObj) return null;
   return /*#__PURE__*/React.createElement("div", {
     className: "flex-1 overflow-auto flex flex-col gap-6 animate-in fade-in duration-300"
   }, /*#__PURE__*/React.createElement("div", {
@@ -996,25 +1040,25 @@ function StatsView({
     className: "text-lg font-semibold text-gray-200 mb-6"
   }, "Sprzeda\u017C w czasie (PLN)"), /*#__PURE__*/React.createElement("div", {
     className: "h-[300px]"
-  }, /*#__PURE__*/React.createElement(ResponsiveContainer, {
+  }, rechartsLib ? /*#__PURE__*/React.createElement(rechartsLib.ResponsiveContainer, {
     width: "100%",
     height: "100%"
-  }, /*#__PURE__*/React.createElement(RechartsObj.ComposedChart, {
+  }, /*#__PURE__*/React.createElement(rechartsLib.ComposedChart, {
     data: salesData
-  }, /*#__PURE__*/React.createElement(CartesianGrid, {
+  }, /*#__PURE__*/React.createElement(rechartsLib.CartesianGrid, {
     strokeDasharray: "3 3",
     stroke: "#334155"
-  }), /*#__PURE__*/React.createElement(XAxis, {
+  }), /*#__PURE__*/React.createElement(rechartsLib.XAxis, {
     dataKey: "name",
     stroke: "#94a3b8"
-  }), /*#__PURE__*/React.createElement(YAxis, {
+  }), /*#__PURE__*/React.createElement(rechartsLib.YAxis, {
     yAxisId: "left",
     stroke: "#94a3b8"
-  }), /*#__PURE__*/React.createElement(YAxis, {
+  }), /*#__PURE__*/React.createElement(rechartsLib.YAxis, {
     yAxisId: "right",
     orientation: "right",
     stroke: "#10b981"
-  }), /*#__PURE__*/React.createElement(Tooltip, {
+  }), /*#__PURE__*/React.createElement(rechartsLib.Tooltip, {
     formatter: (value, name) => {
       if (name === 'Sprzedaż') return [`${value.toFixed(2)} PLN`, name];
       if (name === 'Ilość') return [`${value} szt.`, name];
@@ -1029,12 +1073,12 @@ function StatsView({
       fill: '#334155',
       opacity: 0.4
     }
-  }), /*#__PURE__*/React.createElement(Legend, null), /*#__PURE__*/React.createElement(Bar, {
+  }), /*#__PURE__*/React.createElement(rechartsLib.Legend, null), /*#__PURE__*/React.createElement(rechartsLib.Bar, {
     yAxisId: "left",
     dataKey: "Sprzeda\u017C",
     fill: "#3b82f6",
     radius: [4, 4, 0, 0]
-  }), /*#__PURE__*/React.createElement(RechartsObj.Line, {
+  }), /*#__PURE__*/React.createElement(rechartsLib.Line, {
     yAxisId: "right",
     type: "monotone",
     dataKey: "Ilo\u015B\u0107",
@@ -1043,7 +1087,11 @@ function StatsView({
     dot: {
       r: 4
     }
-  })))))), /*#__PURE__*/React.createElement("div", {
+  }))) : /*#__PURE__*/React.createElement("div", {
+    className: "h-full flex items-center justify-center text-gray-500 text-sm"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "animate-spin rounded-full h-6 w-6 border-b-2 border-blue-500 mr-3"
+  }), "\u0141adowanie wykresu...")))), /*#__PURE__*/React.createElement("div", {
     className: "bg-gray-900/50 border border-gray-800 rounded-xl p-6 shadow-xl backdrop-blur-sm lg:col-span-2"
   }, /*#__PURE__*/React.createElement("div", {
     className: "flex justify-between items-center mb-4"
